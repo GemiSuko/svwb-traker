@@ -347,7 +347,7 @@ details.accordion > summary:hover { background: var(--bg-850); }
 .help-note { font-size: 11px; color: var(--text-sub); background: rgba(148,163,184,.08); border-left: 3px solid var(--gold-500); padding: 7px 10px; border-radius: 4px; margin-top: 6px; }
 
 /* ============================================================
-   card_id 表示・公式詳細リンク用スタイル（末尾に追加）
+   card_id リンク・キーカード黄枠・初期提示水色枠
 ============================================================ */
 .card-id-link {
   display: inline-flex;
@@ -379,4 +379,82 @@ details.accordion > summary:hover { background: var(--bg-850); }
   gap: 4px;
   margin-right: 8px;
   margin-top: 3px;
+}
+
+/* 凡例 */
+.parse-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-900);
+}
+.legend-key {
+  border: 1.5px solid var(--gold-400);
+  color: var(--gold-300);
+  background: rgba(245, 197, 66, 0.1);
+}
+.legend-offer {
+  border: 1.5px solid #38bdf8;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.1);
+}
+.legend-both {
+  border: 1.5px solid var(--gold-400);
+  box-shadow: 0 0 0 1px #38bdf8;
+  color: var(--gold-300);
+  background: linear-gradient(135deg, rgba(245, 197, 66, 0.12), rgba(56, 189, 248, 0.12));
+}
+
+/* プレビューカード枠（4枚以上での特別枠は使わず、キー・初期提示のみ表現） */
+.parse-card-item.is-key {
+  border-color: var(--gold-400);
+  background: rgba(245, 197, 66, 0.09);
+}
+.parse-card-item.is-offer {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.09);
+}
+.parse-card-item.is-key.is-offer {
+  border-color: var(--gold-400);
+  background: linear-gradient(135deg, rgba(245, 197, 66, 0.12), rgba(56, 189, 248, 0.12));
+  box-shadow: 0 0 0 1px #38bdf8;
+}
+
+/* 履歴デッキ一覧のカード枠 */
+.code-pill.is-key {
+  border: 1.5px solid var(--gold-400);
+  background: rgba(245, 197, 66, 0.14);
+  color: var(--gold-300);
+}
+.code-pill.is-offer {
+  border: 1.5px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+}
+.code-pill.is-key.is-offer {
+  border: 1.5px solid var(--gold-400);
+  background: linear-gradient(135deg, rgba(245, 197, 66, 0.18), rgba(56, 189, 248, 0.18));
+  color: var(--gold-300);
+  box-shadow: 0 0 0 1px #38bdf8;
+}
+
+/* トグルボタン強調 */
+.btn-toggle-key.active {
+  background: rgba(245, 197, 66, 0.22);
+  border-color: var(--gold-400);
+  color: var(--gold-300);
+}
+.btn-toggle-offer.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #bae6fd;
 }

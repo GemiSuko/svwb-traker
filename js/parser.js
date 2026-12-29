@@ -1,33 +1,39 @@
 /**
  * Shadowverse: Worlds Beyond デッキポータルURL解析モジュール
  * - 独自64進数(0-9A-Za-z-_) 4文字 <-> 8桁 card_id 変換
- *   検算: gdaE -> 11172110 (氷塊の人形師)
+ *   検算: gdaE -> 11172110 (氷塊の人形師) / gds- -> 11173310 (イノセントショッピング)
  */
 const SvwbDeckParser = (() => {
   const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
   const CARD_DETAIL_BASE = 'https://shadowverse-wb.com/ja/cardslist/card/?card_id=';
 
-  // 確認済みコードのみ定義（未確認のフォーマット・クラスは実URL照合後に追記）
   const FORMAT_MAP = {
     '1': 'ローテーション',
     '6': '2Pick',
-    // 例: アンリミテッド等のコードは確認後に追加
   };
 
+  // クラス 1〜6 は他クラスのURL確認後に追記
   const CLASS_CODE_TO_APP_ID = {
-    // '1'〜'6' は実URL確認後に追加
     '7': 'nemesis',
   };
 
   const CLASS_CODE_TO_LABEL = {
     '0': 'ニュートラル',
-    // '1'〜'6' は実URL確認後に追加
     '7': 'ネメシス',
   };
 
-  // 5桁目(レアリティ)・6桁目(カードタイプ)は実カードIDで照合後に埋める
-  const RARITY_MAP = {};
-  const CARD_TYPE_MAP = {};
+  const RARITY_MAP = {
+    '1': 'ブロンズ',
+    '2': 'シルバー',
+    '3': 'ゴールド',
+    '4': 'レジェンド',
+  };
+
+  const CARD_TYPE_MAP = {
+    '1': 'フォロワー',
+    // '2' はアミュレット候補（実カード確認後に追加）
+    '3': 'スペル',
+  };
 
   function validateUrl(raw) {
     const trimmed = String(raw || '').trim();
@@ -51,9 +57,6 @@ const SvwbDeckParser = (() => {
     }
   }
 
-  /**
-   * 4文字の独自64進数コード -> 8桁 card_id 文字列
-   */
   function decodeCardCode(code) {
     if (typeof code !== 'string' || code.length !== 4) return null;
     let value = 0;
@@ -66,9 +69,6 @@ const SvwbDeckParser = (() => {
     return String(value).padStart(8, '0');
   }
 
-  /**
-   * 8桁 card_id -> 4文字コード（検算・逆変換用）
-   */
   function encodeCardId(cardId) {
     let num = Number(cardId);
     if (!Number.isInteger(num) || num < 0 || num >= 64 ** 4) return null;
@@ -80,10 +80,6 @@ const SvwbDeckParser = (() => {
     return out;
   }
 
-  /**
-   * 8桁 card_id の桁分解
-   * 1-3桁目:パック / 4桁目:クラス / 5桁目:レアリティ / 6桁目:タイプ / 7-8桁目:連番
-   */
   function parseCardIdMeta(cardId) {
     const id = String(cardId ?? '').padStart(8, '0');
     if (!/^\d{8}$/.test(id)) return null;
@@ -128,7 +124,6 @@ const SvwbDeckParser = (() => {
     const check = validateUrl(raw);
     if (!check.valid || check.empty) return { ok: false, check };
 
-    // URLSearchParams は '+' を空白変換するため正規表現で抽出（%7C のみ '|' に戻す）
     const m = check.url.match(/[?&]hash=([^&#]+)/);
     if (!m) return { ok: false, check, noHash: true };
 

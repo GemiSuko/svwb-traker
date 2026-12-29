@@ -17,7 +17,7 @@ const CLASS_MAP = Object.fromEntries(CLASSES.map(c => [c.id, c]));
 
 const OFFER_QUALITIES = ['神提示', '良', '普通', '渋い', '事故提示'];
 const DEFAULT_DECK_TAGS = ['アグロ','ミッドレンジ','コントロール','除去豊富','回復あり','ドロー不足','フィニッシャーあり','打点不足','事故りやすい','高バリュー'];
-const REASON_TAGS = ['キーカード引き勝ち','キーカード引けず','初期提示差','デッキパワー負け','序盤テンポ負け','リソース切れ','トップ勝負','ミスプレイ','リーサル逃し','相手上振れ','相手事故'];
+const REASON_TAGS = ['キーカード引き勝ち','キーカード引けず','デッキパワー負け','テンポ勝ち','テンポ負け','リソース切れ','トップ勝負','ミスプレイ','リーサル逃し','相手上振れ','相手事故'];
 
 const DEFAULT_SEASONS = [
   { name: 'トゥインクル・スノーフェスタ（前期）', note: '', isDefault: true },
@@ -45,6 +45,9 @@ const ui = {
   newOffers: [],
   newKeys: [],
   newDeckTags: new Set(),
+  lastAutoClass: { new: '', er: '' },
+  lastAutoSuffix: { new: '', er: '' },
+  autoOfferLabels: { new: new Set(), er: new Set() },
   matchOpp: 'nightmare',
   matchTurn: 'first',
   matchReasons: new Set(),
@@ -54,7 +57,7 @@ const ui = {
 };
 
 // =========================================================================
-// ユーティリティ（XSS対策・URL検証・hash解析）
+// ユーティリティ（XSS対策・URL検証・hash解析・タグ移行）
 // =========================================================================
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
@@ -112,6 +115,57 @@ function cardLabel(codeOrName) {
   if (entry && entry.name) return `${entry.name}`;
   return c;
 }
+function matchesCardInList(list, code) {
+  if (!Array.isArray(list) || !code) return false;
+  const name = state.cardDict[code]?.name || '';
+  return list.some(item => {
+    const s = String(item || '').trim();
+    return s === code || (name && s === name);
+  });
+}
+function removeCardFromList(list, code) {
+  const name = state.cardDict[code]?.name || '';
+  for (let i = list.length - 1; i >= 0; i--) {
+    const s = String(list[i] || '').trim();
+    if (s === code || (name && s === name)) list.splice(i, 1);
+  }
+}
+function upgradeCodeInList(list, code, newName, autoSet) {
+  if (!Array.isArray(list) || !code || !newName) return;
+  let changed = false;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === code) {
+      list[i] = newName;
+      changed = true;
+    }
+  }
+  if (changed) {
+    const uniq = [...new Set(list)];
+    list.length = 0;
+    uniq.forEach(x => list.push(x));
+  }
+  if (autoSet && autoSet.has(code)) {
+    autoSet.delete(code);
+    autoSet.add(newName);
+  }
+}
+
+function normalizeReasonTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const mapped = tags.map(t => (t === '序盤テンポ負け' ? 'テンポ負け' : t));
+  return [...new Set(mapped)];
+}
+function migrateAllReasonTags() {
+  state.runs.forEach(r => {
+    if (Array.isArray(r.matches)) {
+      r.matches.forEach(m => { m.reasonTags = normalizeReasonTags(m.reasonTags); });
+    }
+  });
+  if (state.activeRun && Array.isArray(state.activeRun.matches)) {
+    state.activeRun.matches.forEach(m => { m.reasonTags = normalizeReasonTags(m.reasonTags); });
+  }
+}
+
 function classBadge(clsId) {
   const c = CLASS_MAP[clsId] || CLASSES[0];
   return `<span class="cls-badge" style="background:${c.bg};border-color:${c.border};color:${c.id==='nightmare'?'#fca5a5':c.color};"><span class="cls-dot" style="background:${c.color};"></span>${esc(c.name)}</span>`;
@@ -123,6 +177,13 @@ function oqBadge(oq) {
 function starsText(n) {
   const v = Number(n) || 0;
   return v ? '★'.repeat(v) + '☆'.repeat(5 - v) : '未評価';
+}
+function legendHtml() {
+  return `<div class="parse-legend">
+    <span class="legend-chip legend-key">黄枠：キーカード</span>
+    <span class="legend-chip legend-offer">水色枠：初期提示</span>
+    <span class="legend-chip legend-both">二重枠：キー＋初期提示</span>
+  </div>`;
 }
 
 // =========================================================================
@@ -142,13 +203,14 @@ function loadState() {
     } else {
       state.seasons = structuredClone(DEFAULT_SEASONS);
       state.cardDict = {
-        gdaE: { code: 'gdaE', name: '氷塊の人形師', cost: '', classHint: 'ネメシス', note: 'card_id: 11172110', updatedAt: '' },
+        gdaE: { code: 'gdaE', name: '氷塊の人形師', cost: '4', classHint: 'ネメシス', note: 'card_id: 11172110', updatedAt: '' },
       };
     }
   } catch (e) {
     console.error(e);
     state.seasons = structuredClone(DEFAULT_SEASONS);
   }
+  migrateAllReasonTags();
   const def = state.seasons.find(s => s.isDefault) || state.seasons[0];
   if (def) ui.newSeason = def.name;
 }
@@ -264,21 +326,87 @@ function deleteSeason(i) {
 }
 
 // =========================================================================
-// URL解析プレビュー（インライン辞書登録・card_id表示・公式詳細リンク付き）
+// URL解析プレビュー（クラス・初期提示自動登録 / 黄枠・水色枠 / card_idリンク）
 // =========================================================================
 function fillSampleUrl(target) {
   if (target === 'new') {
     document.getElementById('new-deck-url').value = SAMPLE_PORTAL_URL;
     onDeckUrlInput('new');
-    showToast('サンプルURLを解析しました');
+    showToast('サンプルURLを解析し、クラス・初期提示を自動登録しました');
   }
 }
+
+function syncAutoFromParsed(prefix, parsed) {
+  // クラス自動選択（既知コードのみ）
+  if (parsed.classId && ui.lastAutoClass[prefix] !== parsed.hashClassId) {
+    if (prefix === 'new') {
+      ui.newClass = parsed.classId;
+      renderNewRunForm();
+    } else if (prefix === 'er') {
+      const sel = document.getElementById('er-class');
+      if (sel) sel.value = parsed.classId;
+    }
+    ui.lastAutoClass[prefix] = parsed.hashClassId;
+  }
+
+  // 初期提示（| 以降）の自動登録
+  const suffixKey = (parsed.suffixCodes || []).join(',');
+  if (suffixKey !== ui.lastAutoSuffix[prefix]) {
+    const targetOffers = prefix === 'new' ? ui.newOffers : (window._editTarget ? window._editTarget.offers : null);
+    if (targetOffers) {
+      const prevAuto = ui.autoOfferLabels[prefix];
+      for (let i = targetOffers.length - 1; i >= 0; i--) {
+        if (prevAuto.has(targetOffers[i])) targetOffers.splice(i, 1);
+      }
+      const nextAuto = new Set();
+      (parsed.suffixCodes || []).forEach(c => {
+        const lbl = cardLabel(c);
+        if (!matchesCardInList(targetOffers, c) && !targetOffers.includes(lbl)) {
+          targetOffers.push(lbl);
+        }
+        nextAuto.add(lbl);
+      });
+      ui.autoOfferLabels[prefix] = nextAuto;
+      ui.lastAutoSuffix[prefix] = suffixKey;
+      if (prefix === 'new') renderDraftChips('new', true);
+      else renderModalCardChips(true);
+    }
+  }
+}
+
+function refreshParsePreview(prefix) {
+  const input = document.getElementById(prefix + '-deck-url');
+  const box = document.getElementById(prefix + '-parse-preview');
+  if (!input || !box) return;
+  const url = input.value;
+  if (!url.trim()) { box.innerHTML = ''; return; }
+  const parsed = parseDeckUrl(url);
+  if (!parsed.check.valid || !parsed.ok) { box.innerHTML = ''; return; }
+  renderParsePreview(prefix, parsed, box);
+}
+
 function onDeckUrlInput(prefix) {
   const url = document.getElementById(prefix + '-deck-url').value;
   const msgEl = document.getElementById(prefix + '-url-msg');
   const box = document.getElementById(prefix + '-parse-preview');
+  if (!url.trim()) {
+    msgEl.innerHTML = '';
+    box.innerHTML = '';
+    ui.lastAutoClass[prefix] = '';
+    const targetOffers = prefix === 'new' ? ui.newOffers : (window._editTarget ? window._editTarget.offers : null);
+    if (targetOffers && ui.autoOfferLabels[prefix].size > 0) {
+      const prevAuto = ui.autoOfferLabels[prefix];
+      for (let i = targetOffers.length - 1; i >= 0; i--) {
+        if (prevAuto.has(targetOffers[i])) targetOffers.splice(i, 1);
+      }
+      ui.autoOfferLabels[prefix] = new Set();
+      if (prefix === 'new') renderDraftChips('new', true);
+      else renderModalCardChips(true);
+    }
+    ui.lastAutoSuffix[prefix] = '';
+    return;
+  }
   const parsed = parseDeckUrl(url);
-  if (!url.trim()) { msgEl.innerHTML = ''; box.innerHTML = ''; return; }
   if (!parsed.check.valid) {
     msgEl.innerHTML = `<span class="text-loss">⚠ ${esc(parsed.check.msg)}</span>`;
     box.innerHTML = ''; return;
@@ -287,51 +415,56 @@ function onDeckUrlInput(prefix) {
     msgEl.innerHTML = `<span style="color:#fcd34d;">有効なURL（hashパラメータなし）</span>`;
     box.innerHTML = ''; return;
   }
-  // 新規作成時のみ、既知クラスコード（例: 7 -> nemesis）なら自動選択
-  if (prefix === 'new' && parsed.classId && ui.newClass !== parsed.classId) {
-    ui.newClass = parsed.classId;
-    renderNewRunForm();
-  }
+  syncAutoFromParsed(prefix, parsed);
   msgEl.innerHTML = `<span class="text-win">✓ ポータルURL解析成功（${parsed.totalCards}枚 / ${parsed.uniqueCount}種）</span>`;
   renderParsePreview(prefix, parsed, box);
 }
+
 function renderParsePreview(prefix, parsed, box) {
+  const offersList = prefix === 'new' ? ui.newOffers : (window._editTarget ? window._editTarget.offers : []);
+  const keysList = prefix === 'new' ? ui.newKeys : (window._editTarget ? window._editTarget.keys : []);
+
   const suffixHtml = parsed.suffixEntries.length ? `
     <div class="parse-suffix">
       <div class="flex flex-wrap items-center justify-between gap-6">
         <div>
-          <strong style="color:#7dd3fc;">「|」以降（初期提示・特殊枠候補）:</strong>
+          <strong style="color:#7dd3fc;">「|」以降（初期提示・自動登録対象）:</strong>
           <div>
             ${parsed.suffixEntries.map(it => {
               const name = state.cardDict[it.code]?.name;
+              const isKey = matchesCardInList(keysList, it.code);
+              const pillCls = ['code-pill', 'is-offer', isKey ? 'is-key' : ''].filter(Boolean).join(' ');
               return `<span class="suffix-item">
-                <span class="code-pill">${esc(it.code)}</span>
+                <span class="${pillCls}">${esc(it.code)}</span>
                 ${cardDetailLinkHtml(it.code)}
                 ${name ? `<span style="font-size:11px;color:#bae6fd;">${esc(name)}</span>` : ''}
               </span>`;
             }).join('')}
           </div>
         </div>
-        <button type="button" class="btn btn-xs btn-portal" onclick="applySuffixToOffers('${prefix}', '${esc(parsed.suffixCodes.join(','))}')">「|」以降を初期提示へ反映</button>
+        <button type="button" class="btn btn-xs btn-portal" onclick="applySuffixToOffers('${prefix}', '${esc(parsed.suffixCodes.join(','))}')">初期提示へ再反映</button>
       </div>
     </div>` : '';
 
   const itemsHtml = parsed.entries.map(it => {
     const entry = state.cardDict[it.code] || {};
     const label = entry.name ? esc(entry.name) : '未登録';
-    const high = it.count >= 4;
+    const isKey = matchesCardInList(keysList, it.code);
+    const isOfferChip = matchesCardInList(offersList, it.code);
+    const isOffer = (parsed.suffixCodes || []).includes(it.code) || isOfferChip;
+    const itemCls = ['parse-card-item', isKey ? 'is-key' : '', isOffer ? 'is-offer' : ''].filter(Boolean).join(' ');
     const metaTxt = it.meta ? `P${it.meta.packCode}/${it.meta.className}/${it.meta.rarityName}/${it.meta.typeName}/#${it.meta.serial}` : '';
     return `
-      <div class="parse-card-item ${high ? 'high-cnt' : ''}">
+      <div class="${itemCls}">
         <div class="flex items-center justify-between gap-6">
           <div class="flex flex-wrap items-center gap-6" style="min-width:0;">
             <span class="code-pill">${esc(it.code)}</span>
             ${cardDetailLinkHtml(it.code)}
-            <strong style="color:${high?'var(--gold-300)':'#fff'};font-family:var(--mono);">×${it.count}</strong>
+            <strong style="color:#fff;font-family:var(--mono);">×${it.count}</strong>
           </div>
           <div class="flex gap-6">
-            <button type="button" class="btn btn-xs" onclick="quickAddFromParse('${prefix}','key','${esc(it.code)}')">+キー</button>
-            <button type="button" class="btn btn-xs" onclick="quickAddFromParse('${prefix}','offer','${esc(it.code)}')">+提示</button>
+            <button type="button" class="btn btn-xs btn-toggle-key ${isKey ? 'active' : ''}" onclick="quickAddFromParse('${prefix}','key','${esc(it.code)}')">${isKey ? '✓ キー' : '+キー'}</button>
+            <button type="button" class="btn btn-xs btn-toggle-offer ${isOfferChip ? 'active' : ''}" onclick="quickAddFromParse('${prefix}','offer','${esc(it.code)}')">${isOfferChip ? '✓ 提示' : '+提示'}</button>
           </div>
         </div>
         <div class="flex items-center justify-between gap-6">
@@ -354,41 +487,58 @@ function renderParsePreview(prefix, parsed, box) {
         <span class="pill pill-gold">合計 ${parsed.totalCards}枚 / ${parsed.uniqueCount}種</span>
       </div>
       ${suffixHtml}
+      ${legendHtml()}
       <div class="parse-card-grid">${itemsHtml}</div>
     </div>`;
 }
+
 function saveInlineDict(prefix, code) {
   const name = document.getElementById(`pd-n-${prefix}-${code}`).value.trim();
   const cost = document.getElementById(`pd-c-${prefix}-${code}`).value.trim();
   if (!name) { showToast('カード名を入力してください'); return; }
   state.cardDict[code] = { code, name, cost, classHint: state.cardDict[code]?.classHint || '', note: state.cardDict[code]?.note || '', updatedAt: nowIso() };
+  upgradeCodeInList(ui.newOffers, code, name, ui.autoOfferLabels.new);
+  upgradeCodeInList(ui.newKeys, code, name, null);
+  if (window._editTarget) {
+    upgradeCodeInList(window._editTarget.offers, code, name, ui.autoOfferLabels.er);
+    upgradeCodeInList(window._editTarget.keys, code, name, null);
+  }
   saveState();
-  onDeckUrlInput(prefix);
+  if (prefix === 'new') renderDraftChips('new');
+  else renderModalCardChips();
   showToast(`辞書登録: ${code} → ${name}`);
 }
+
 function applySuffixToOffers(prefix, csv) {
   const arr = csv.split(',').filter(Boolean);
-  if (prefix === 'new') {
-    arr.forEach(c => { const lbl = cardLabel(c); if (!ui.newOffers.includes(lbl)) ui.newOffers.push(lbl); });
-    renderDraftChips('new');
-  } else if (window._editTarget) {
-    arr.forEach(c => { const lbl = cardLabel(c); if (!window._editTarget.offers.includes(lbl)) window._editTarget.offers.push(lbl); });
-    renderModalCardChips();
-  }
+  const target = prefix === 'new' ? ui.newOffers : (window._editTarget ? window._editTarget.offers : null);
+  if (!target) return;
+  arr.forEach(c => {
+    const lbl = cardLabel(c);
+    if (!matchesCardInList(target, c) && !target.includes(lbl)) target.push(lbl);
+    ui.autoOfferLabels[prefix].add(lbl);
+  });
+  if (prefix === 'new') renderDraftChips('new');
+  else renderModalCardChips();
   showToast('「|」以降のコードを初期提示へ反映しました');
 }
+
 function quickAddFromParse(prefix, kind, code) {
   const lbl = cardLabel(code);
-  if (prefix === 'new') {
-    const arr = kind === 'key' ? ui.newKeys : ui.newOffers;
-    if (!arr.includes(lbl)) arr.push(lbl);
-    renderDraftChips('new');
-  } else if (prefix === 'er' && window._editTarget) {
-    const arr = kind === 'key' ? window._editTarget.keys : window._editTarget.offers;
-    if (!arr.includes(lbl)) arr.push(lbl);
-    renderModalCardChips();
+  const target = prefix === 'new'
+    ? (kind === 'key' ? ui.newKeys : ui.newOffers)
+    : (window._editTarget ? (kind === 'key' ? window._editTarget.keys : window._editTarget.offers) : null);
+  if (!target) return;
+
+  if (matchesCardInList(target, code)) {
+    removeCardFromList(target, code);
+    showToast(`${lbl} を${kind === 'key' ? 'キーカード' : '初期提示'}から外しました`);
+  } else {
+    target.push(lbl);
+    showToast(`${lbl} を${kind === 'key' ? 'キーカード' : '初期提示'}に追加`);
   }
-  showToast(`${lbl} を${kind==='key'?'キーカード':'初期提示'}に追加`);
+  if (prefix === 'new') renderDraftChips('new');
+  else renderModalCardChips();
 }
 
 // =========================================================================
@@ -427,7 +577,7 @@ function renderNewRunForm() {
     <button type="button" class="chip ${ui.newDeckTags.has(t) ? 'selected' : ''}" onclick="ui.newDeckTags.has('${esc(t)}')?ui.newDeckTags.delete('${esc(t)}'):ui.newDeckTags.add('${esc(t)}'); renderNewRunForm();">${esc(t)}</button>
   `).join('');
 
-  renderDraftChips('new');
+  renderDraftChips('new', true);
 
   document.getElementById('bulk-season').innerHTML = state.seasons.map(s => `<option value="${esc(s.name)}" ${s.name===ui.newSeason?'selected':''}>${esc(s.name)}</option>`).join('');
   document.getElementById('bulk-class').innerHTML = CLASSES.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
@@ -435,10 +585,11 @@ function renderNewRunForm() {
   if (!document.getElementById('bulk-date').value) document.getElementById('bulk-date').value = toDateInput();
 }
 
-function renderDraftChips(prefix) {
+function renderDraftChips(prefix, skipPreview) {
   if (prefix !== 'new') return;
   document.getElementById('new-offer-chips').innerHTML = ui.newOffers.map((x, i) => `<span class="chip chip-offer">${esc(x)}<span class="chip-x" onclick="ui.newOffers.splice(${i},1);renderDraftChips('new');">×</span></span>`).join('');
   document.getElementById('new-key-chips').innerHTML = ui.newKeys.map((x, i) => `<span class="chip chip-key">${esc(x)}<span class="chip-x" onclick="ui.newKeys.splice(${i},1);renderDraftChips('new');">×</span></span>`).join('');
+  if (!skipPreview) refreshParsePreview('new');
 }
 function addDraftCard(prefix, kind) {
   const input = document.getElementById(`${prefix}-${kind}-input`);
@@ -488,7 +639,14 @@ function startNewRun() {
     matches: [],
     updatedAt: ts,
   };
-  ui.newOffers = []; ui.newKeys = []; ui.newDeckTags.clear(); ui.newRating = 0; ui.matchReasons.clear();
+  ui.newOffers = [];
+  ui.newKeys = [];
+  ui.newDeckTags.clear();
+  ui.newRating = 0;
+  ui.matchReasons.clear();
+  ui.lastAutoClass.new = '';
+  ui.lastAutoSuffix.new = '';
+  ui.autoOfferLabels.new = new Set();
   document.getElementById('new-deck-url').value = '';
   document.getElementById('new-parse-preview').innerHTML = '';
   document.getElementById('new-url-msg').innerHTML = '';
@@ -503,16 +661,18 @@ function addBulkRun() {
   if (!parsed.check.valid) { showToast(parsed.check.msg); return; }
   const dStr = document.getElementById('bulk-date').value;
   const iso = dStr ? new Date(dStr + 'T12:00:00').toISOString() : nowIso();
+  const autoClass = (parsed.ok && parsed.classId) ? parsed.classId : document.getElementById('bulk-class').value;
+  const autoOffers = (parsed.ok && parsed.suffixCodes.length) ? parsed.suffixCodes.map(c => cardLabel(c)) : [];
   state.runs.unshift({
     id: uid(),
     date: iso,
     season: document.getElementById('bulk-season').value,
-    classId: document.getElementById('bulk-class').value,
+    classId: autoClass,
     wins: Number(document.getElementById('bulk-wins').value),
     losses: Number(document.getElementById('bulk-losses').value),
     status: 'completed',
     offerQuality: document.getElementById('bulk-oq').value,
-    initialOffers: [],
+    initialOffers: autoOffers,
     skippedOffers: '',
     keyCards: [],
     deckRating: Number(document.getElementById('bulk-rating').value) || '',
@@ -554,9 +714,12 @@ function renderActiveRun() {
     const cp = document.createElement('button'); cp.className = 'btn btn-xs'; cp.textContent = 'URLコピー'; cp.onclick = () => copyText(r.deckUrl, 'URLをコピーしました');
     act.appendChild(cp);
   }
+  const displayOffers = (r.initialOffers && r.initialOffers.length)
+    ? r.initialOffers
+    : (r.suffixCodes || []).map(code => cardLabel(code));
   document.getElementById('ar-deck-summary').innerHTML = `
     <div class="flex flex-wrap gap-6">
-      ${(r.initialOffers||[]).map(x=>`<span class="chip chip-offer" style="padding:2px 8px;font-size:11px;">提示: ${esc(x)}</span>`).join('')}
+      ${displayOffers.map(x=>`<span class="chip chip-offer" style="padding:2px 8px;font-size:11px;">提示: ${esc(x)}</span>`).join('')}
       ${(r.keyCards||[]).map(x=>`<span class="chip chip-key" style="padding:2px 8px;font-size:11px;">キー: ${esc(x)}</span>`).join('')}
       ${(r.deckTags||[]).map(x=>`<span class="mini-tag">${esc(x)}</span>`).join('')}
     </div>
@@ -658,6 +821,10 @@ function openEditRunModal(id, isActive) {
   const r = isActive ? state.activeRun : state.runs.find(x => x.id === id);
   if (!r) return;
   window._editTarget = { id, isActive, offers: [...(r.initialOffers||[])], keys: [...(r.keyCards||[])], tags: new Set(r.deckTags||[]) };
+  ui.lastAutoClass.er = r.hashClassId || '';
+  ui.lastAutoSuffix.er = (r.suffixCodes || []).join(',');
+  ui.autoOfferLabels.er = new Set();
+
   openModal(`
     <h3 class="modal-title">戦績・デッキ・提示情報を編集</h3>
     <div class="grid grid-2 grid-2-sm-1">
@@ -695,8 +862,8 @@ function openEditRunModal(id, isActive) {
       <button class="btn btn-gold" onclick="saveEditRunModal()">保存</button>
     </div>
   `);
-  renderModalCardChips();
-  if (r.deckUrl) onDeckUrlInput('er');
+  renderModalCardChips(true);
+  if (r.deckUrl) refreshParsePreview('er');
 }
 function addModalCard(kind, inputId) {
   const el = document.getElementById(inputId); const v = el.value.trim(); if (!v) return;
@@ -704,10 +871,12 @@ function addModalCard(kind, inputId) {
   if (!window._editTarget[kind].includes(lbl)) window._editTarget[kind].push(lbl);
   el.value = ''; renderModalCardChips();
 }
-function renderModalCardChips() {
+function renderModalCardChips(skipPreview) {
   const t = window._editTarget;
+  if (!t) return;
   document.getElementById('er-off-chips').innerHTML = t.offers.map((x,i)=>`<span class="chip chip-offer">${esc(x)}<span class="chip-x" onclick="window._editTarget.offers.splice(${i},1);renderModalCardChips();">×</span></span>`).join('');
   document.getElementById('er-key-chips').innerHTML = t.keys.map((x,i)=>`<span class="chip chip-key">${esc(x)}<span class="chip-x" onclick="window._editTarget.keys.splice(${i},1);renderModalCardChips();">×</span></span>`).join('');
+  if (!skipPreview) refreshParsePreview('er');
 }
 function saveEditRunModal() {
   const t = window._editTarget;
@@ -735,6 +904,9 @@ function saveEditRunModal() {
   r.skippedOffers = document.getElementById('er-skip').value.trim();
   r.memo = document.getElementById('er-memo').value.trim();
   r.updatedAt = nowIso();
+  ui.lastAutoClass.er = '';
+  ui.lastAutoSuffix.er = '';
+  ui.autoOfferLabels.er = new Set();
   saveState(); closeModal();
   if (t.isActive) renderActiveRun(); else renderHistory();
   showToast('更新しました');
@@ -795,7 +967,8 @@ function renderDashboard() {
     bySeason[r.season].runs++; bySeason[r.season].w+=r.wins; bySeason[r.season].l+=r.losses; if(r.wins===7) bySeason[r.season].seven++;
     if (byOq[r.offerQuality]) { byOq[r.offerQuality].runs++; byOq[r.offerQuality].w+=r.wins; byOq[r.offerQuality].l+=r.losses; }
     (r.keyCards||[]).forEach(k => { if(!byKey[k]) byKey[k]={runs:0,w:0,l:0,seven:0}; byKey[k].runs++; byKey[k].w+=r.wins; byKey[k].l+=r.losses; if(r.wins===7) byKey[k].seven++; });
-    (r.initialOffers||[]).forEach(k => { if(!byOffer[k]) byOffer[k]={runs:0,w:0,l:0}; byOffer[k].runs++; byOffer[k].w+=r.wins; byOffer[k].l+=r.losses; });
+    const offerList = (r.initialOffers && r.initialOffers.length) ? r.initialOffers : (r.suffixCodes || []).map(c => cardLabel(c));
+    offerList.forEach(k => { if(!byOffer[k]) byOffer[k]={runs:0,w:0,l:0}; byOffer[k].runs++; byOffer[k].w+=r.wins; byOffer[k].l+=r.losses; });
     (r.matches||[]).forEach(m => {
       if (m.turnOrder==='first'){ if(m.result==='win') fW++; else fL++; } else { if(m.result==='win') sW++; else sL++; }
       (m.reasonTags||[]).forEach(t => { if(m.result==='win') reasonW[t]=(reasonW[t]||0)+1; else reasonL[t]=(reasonL[t]||0)+1; });
@@ -809,7 +982,6 @@ function renderDashboard() {
   const fR = (fW+fL) ? fW/(fW+fL)*100 : 0;
   const sR = (sW+sL) ? sW/(sW+sL)*100 : 0;
 
-  // 縦棒SVG（勝利数分布）
   const maxD = Math.max(1, ...winDist);
   const barSvg = `<svg viewBox="0 0 420 155" style="width:100%;height:auto;display:block;">` +
     winDist.map((cnt, w) => {
@@ -822,7 +994,6 @@ function renderDashboard() {
         `<text x="${x+17}" y="144" text-anchor="middle" fill="${w===7?'#fde047':'#94a3b8'}" font-size="11">${w}勝</text>`;
     }).join('') + `</svg>`;
 
-  // 横棒SVG（初期提示評価別 平均勝数）
   const oqSvg = `<svg viewBox="0 0 400 155" style="width:100%;height:auto;display:block;">` +
     OFFER_QUALITIES.map((q, i) => {
       const s = byOq[q]; const avg = s.runs ? s.w/s.runs : 0;
@@ -834,7 +1005,6 @@ function renderDashboard() {
         `<text x="316" y="${y+13}" fill="#f1f5f9" font-size="11" font-family="monospace">${s.runs?avg.toFixed(2)+'勝':'-'} (${s.runs})</text>`;
     }).join('') + `</svg>`;
 
-  // 勝因/敗因SVG
   const activeReasons = ui.reasonChartMode === 'loss' ? reasonL : reasonW;
   const rEntries = Object.entries(activeReasons).sort((a,b)=>b[1]-a[1]).slice(0,8);
   const rMax = Math.max(1, ...rEntries.map(x=>x[1]));
@@ -847,28 +1017,23 @@ function renderDashboard() {
         `<text x="348" y="${y+12}" fill="#f1f5f9" font-size="11" font-family="monospace">${c}</text>`;
     }).join('') + `</svg>` : `<div class="text-sub" style="font-size:12px;padding:18px;text-align:center;">該当データなし</div>`;
 
-  // キーカードテーブル
   const keyRows = Object.entries(byKey).sort((a,b) => {
     if (ui.keySort==='runs') return b[1].runs - a[1].runs;
     return (b[1].w/b[1].runs) - (a[1].w/a[1].runs);
   }).map(([k, s]) => `<tr><td><strong>${esc(k)}</strong></td><td class="num">${s.runs}</td><td class="num">${(s.w/s.runs).toFixed(2)}</td><td class="num">${s.seven}</td><td class="num">${(s.w/(s.w+s.l||1)*100).toFixed(1)}%</td></tr>`).join('');
 
-  // 初期提示カードテーブル
   const offerRows = Object.entries(byOffer).sort((a,b)=>b[1].runs-a[1].runs)
     .map(([k, s]) => `<tr><td>${esc(k)}</td><td class="num">${s.runs}</td><td class="num">${(s.w/s.runs).toFixed(2)}</td><td class="num">${(s.w/(s.w+s.l||1)*100).toFixed(1)}%</td></tr>`).join('');
 
-  // シーズン別比較
   const seasonRows = Object.entries(bySeason).map(([name, s]) => `
     <tr><td>${esc(name)}</td><td class="num">${s.runs}</td><td class="num">${(s.w/s.runs).toFixed(2)}</td><td class="num">${(s.w/(s.w+s.l||1)*100).toFixed(1)}%</td><td class="num">${s.seven}</td></tr>
   `).join('');
 
-  // クラス別
   const clsRows = CLASSES.map(c => {
     const s = byCls[c.id]; const mt = s.w+s.l;
     return `<tr><td>${classBadge(c.id)}</td><td class="num">${s.runs}</td><td class="num">${s.runs?(s.w/s.runs).toFixed(2):'-'}</td><td class="num">${mt?(s.w/mt*100).toFixed(1)+'%':'-'}</td><td class="num">${s.runs?(s.seven/s.runs*100).toFixed(1)+'%':'-'}</td></tr>`;
   }).join('');
 
-  // 相性マトリクス
   let mxHtml = `<table class="matrix-table"><thead><tr><th class="sticky-col">自 \\ 相手</th>` +
     CLASSES.map(b => `<th style="${b.id==='nightmare'?'color:#fca5a5;':''}">${b.name.slice(0,2)}</th>`).join('') + `</tr></thead><tbody>`;
   CLASSES.forEach(a => {
@@ -955,6 +1120,10 @@ function renderHistory() {
   el.innerHTML = '';
   list.forEach(r => {
     const exp = ui.expandedRuns.has(r.id);
+    const displayOffers = (r.initialOffers && r.initialOffers.length)
+      ? r.initialOffers
+      : (r.suffixCodes || []).map(code => cardLabel(code));
+
     const card = document.createElement('div');
     card.className = `hist-card ${r.wins===7?'perfect':''}`;
     const head = document.createElement('div'); head.className = 'hist-head';
@@ -971,7 +1140,7 @@ function renderHistory() {
           <span class="text-sub mono" style="font-size:11px;">${fmtDateTime(r.date)}</span>
         </div>
         <div class="flex flex-wrap gap-6">
-          ${(r.initialOffers||[]).map(x=>`<span class="chip chip-offer" style="padding:1px 7px;font-size:10.5px;">提示:${esc(x)}</span>`).join('')}
+          ${displayOffers.map(x=>`<span class="chip chip-offer" style="padding:1px 7px;font-size:10.5px;">提示:${esc(x)}</span>`).join('')}
           ${(r.keyCards||[]).map(x=>`<span class="chip chip-key" style="padding:1px 7px;font-size:10.5px;">キー:${esc(x)}</span>`).join('')}
           ${(r.deckTags||[]).map(x=>`<span class="mini-tag">${esc(x)}</span>`).join('')}
         </div>
@@ -991,14 +1160,24 @@ function renderHistory() {
       const cnt = {}; (r.deckCodes||[]).forEach(c => cnt[c]=(cnt[c]||0)+1);
       const fmtLbl = SvwbDeckParser.FORMAT_MAP[r.hashFormat];
       const suffixHtml = (r.suffixCodes||[]).length
-        ? `<div class="mb-6" style="font-size:11.5px;"><strong>|以降:</strong> ${(r.suffixCodes||[]).map(c=>`<span class="suffix-item"><span class="code-pill">${esc(c)}</span>${cardDetailLinkHtml(c)}${state.cardDict[c]?.name?' '+esc(state.cardDict[c].name):''}</span>`).join('')}</div>`
+        ? `<div class="mb-6" style="font-size:11.5px;"><strong>|以降:</strong> ${(r.suffixCodes||[]).map(c=>{
+            const isKey = matchesCardInList(r.keyCards, c);
+            const pillCls = ['code-pill', 'is-offer', isKey ? 'is-key' : ''].filter(Boolean).join(' ');
+            return `<span class="suffix-item"><span class="${pillCls}">${esc(c)}${state.cardDict[c]?.name?' '+esc(state.cardDict[c].name):''}</span>${cardDetailLinkHtml(c)}</span>`;
+          }).join('')}</div>`
         : '';
       const codeHtml = (Object.keys(cnt).length || (r.suffixCodes||[]).length) ? `<div class="parse-box" style="margin:0 0 10px;">
         <div class="field-label mb-6">
           <span>採用コード（${(r.deckCodes||[]).length}枚 / ${Object.keys(cnt).length}種）${fmtLbl?` / ${esc(fmtLbl)}`:''}</span>
         </div>
         ${suffixHtml}
-        <div class="flex flex-wrap gap-6">${Object.entries(cnt).map(([c,n])=>`<span class="suffix-item" style="margin:0;"><span class="code-pill" style="${n>=4?'border:1px solid var(--gold-400);color:var(--gold-300);':''}">${esc(c)}${state.cardDict[c]?.name?' '+esc(state.cardDict[c].name):''} ×${n}</span>${cardDetailLinkHtml(c)}</span>`).join('')}</div>
+        ${legendHtml()}
+        <div class="flex flex-wrap gap-6">${Object.entries(cnt).map(([c,n])=>{
+          const isKey = matchesCardInList(r.keyCards, c);
+          const isOffer = (r.suffixCodes||[]).includes(c) || matchesCardInList(r.initialOffers, c);
+          const pillCls = ['code-pill', isKey ? 'is-key' : '', isOffer ? 'is-offer' : ''].filter(Boolean).join(' ');
+          return `<span class="suffix-item" style="margin:0;"><span class="${pillCls}">${esc(c)}${state.cardDict[c]?.name?' '+esc(state.cardDict[c].name):''} ×${n}</span>${cardDetailLinkHtml(c)}</span>`;
+        }).join('')}</div>
       </div>` : '';
       body.innerHTML = `
         ${r.memo?`<div style="font-size:12px;margin-bottom:8px;"><strong>メモ:</strong> ${esc(r.memo)}</div>`:''}
@@ -1318,7 +1497,7 @@ async function gasPull() {
         matchId: String(m.matchId||uid()), runId: String(m.runId), matchNo: Number(m.matchNo)||1,
         season: String(m.season||''), myClass: nameToId[m.myClass]||m.myClass, oppClass: nameToId[m.oppClass]||m.oppClass||'royal',
         turnOrder: m.turnOrder==='後攻'?'second':'first', result: m.result==='LOSE'?'loss':'win',
-        reasonTags: m.reasonTags ? String(m.reasonTags).split(',').filter(Boolean) : [],
+        reasonTags: normalizeReasonTags(m.reasonTags ? String(m.reasonTags).split(',').filter(Boolean) : []),
         memo: String(m.memo||''), recordedAt: String(m.recordedAt||nowIso()),
       });
     });
@@ -1341,6 +1520,7 @@ async function gasPull() {
       suffixCodes: r.suffixCodes?String(r.suffixCodes).split('.').filter(Boolean):[],
       memo: String(r.memo||''), matches: matchesByRun[r.runId]||[], updatedAt: String(r.updatedAt||''),
     }));
+    migrateAllReasonTags();
     state.gasConfig.lastSync = nowIso(); saveState(); renderSyncTab(); updateBadges();
     showToast('スプレッドシートから読み込みました！');
   } catch (e) { showToast('読込に失敗しました'); }
@@ -1363,6 +1543,7 @@ function importJSON(e) {
       state.cardDict = p.cardDict || {};
       state.customDeckTags = p.customDeckTags || [];
       if (p.gasConfig) state.gasConfig = p.gasConfig;
+      migrateAllReasonTags();
       saveState(); updateBadges(); renderPlayTab();
       showToast('JSONを復元しました');
     } catch { showToast('JSONの読み込みに失敗しました'); }
@@ -1380,18 +1561,18 @@ function loadSampleData() {
   const s1 = 'トゥインクル・スノーフェスタ（前期）';
   const s2 = 'トゥインクル・スノーフェスタ（後期）';
   const demos = [
-    { season:s1, cls:'bishop', w:7, l:0, oq:'神提示', rate:5, offers:['cpwe','gdps'], keys:['gdaE','gdaO'], tags:['除去豊富','高バリュー'], memo:'完璧な守護ビショ', url:SAMPLE_PORTAL_URL, mTag:'キーカード引き勝ち' },
+    { season:s1, cls:'nemesis', w:7, l:0, oq:'神提示', rate:5, offers:['プロシードハート・オーキス','プレジャーコネクター・ラズリ'], keys:['静寂を齎す者・ヴィズヤ'], tags:['ミッドレンジ','除去豊富'], memo:'サンプル：ヴィズヤ通し勝ち', url:SAMPLE_PORTAL_URL, mTag:'キーカード引き勝ち' },
     { season:s1, cls:'nightmare', w:6, l:2, oq:'良', rate:4, offers:['デモ提示A'], keys:['デモキーN'], tags:['ミッドレンジ','回復あり'], memo:'7戦目トップ負け', url:'', mTag:'トップ勝負' },
-    { season:s2, cls:'royal', w:7, l:1, oq:'神提示', rate:5, offers:['デモ提示B'], keys:['デモキーR'], tags:['アグロ','高バリュー'], memo:'先攻で押し切り完走', url:'', mTag:'序盤テンポ負け' },
-    { season:s2, cls:'dragon', w:2, l:2, oq:'事故提示', rate:2, offers:['デモ提示C'], keys:[], tags:['事故りやすい','ドロー不足'], memo:'典型的な初期提示負け', url:'', mTag:'初期提示差' },
-    { season:s1, cls:'nemesis', w:4, l:2, oq:'普通', rate:3, offers:['デモ提示D'], keys:['デモキーN'], tags:['フィニッシャーあり'], memo:'デッキパワー負け', url:'', mTag:'デッキパワー負け' },
+    { season:s2, cls:'royal', w:7, l:1, oq:'神提示', rate:5, offers:['デモ提示B'], keys:['デモキーR'], tags:['アグロ','高バリュー'], memo:'先攻で押し切り完走', url:'', mTag:'テンポ負け' },
+    { season:s2, cls:'dragon', w:2, l:2, oq:'事故提示', rate:2, offers:['デモ提示C'], keys:[], tags:['事故りやすい','ドロー不足'], memo:'リソース切れ負け', url:'', mTag:'リソース切れ' },
+    { season:s1, cls:'bishop', w:4, l:2, oq:'普通', rate:3, offers:['デモ提示D'], keys:['デモキーB'], tags:['フィニッシャーあり'], memo:'デッキパワー負け', url:'', mTag:'デッキパワー負け' },
   ];
   demos.forEach((d, i) => {
     const seq = Array(d.w).fill('win').concat(Array(d.l).fill('loss'));
     const matches = seq.map((res, j) => ({
       matchId: uid(), runId: '', matchNo: j+1, season: d.season, myClass: d.cls,
       oppClass: CLASSES[(i+j*2)%CLASSES.length].id, turnOrder: j%2===0?'first':'second',
-      result: res, reasonTags: [res==='win'?'キーカード引き勝ち':d.mTag], memo: '', recordedAt: new Date(now - i*86400000 - (seq.length-j)*400000).toISOString()
+      result: res, reasonTags: [res==='win'?'テンポ勝ち':d.mTag], memo: '', recordedAt: new Date(now - i*86400000 - (seq.length-j)*400000).toISOString()
     }));
     const id = 'sample_' + uid();
     matches.forEach(m => m.runId = id);
@@ -1422,6 +1603,7 @@ function doResetAll() {
   state.activeRun = null; state.runs = []; state.cardDict = {}; state.customDeckTags = [];
   state.seasons = structuredClone(DEFAULT_SEASONS);
   ui.newSeason = state.seasons[0].name;
+  ui.lastAutoClass.new = ''; ui.lastAutoSuffix.new = ''; ui.autoOfferLabels.new = new Set();
   saveState(); closeModal(); updateBadges(); switchTab('play');
   showToast('全データを初期化しました');
 }
