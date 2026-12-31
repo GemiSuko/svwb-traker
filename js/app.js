@@ -75,6 +75,24 @@ function toDateInput(iso) {
   const p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
 }
+function toDateTimeLocalInput(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  if (isNaN(d.getTime())) return '';
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function recalcRunScore(r) {
+  const ms = r.matches || [];
+  r.wins = ms.filter(m => m.result === 'win').length;
+  r.losses = ms.filter(m => m.result === 'loss').length;
+}
+function isRunScoreSynced(r) {
+  const ms = r.matches || [];
+  if (!ms.length) return false;
+  const w = ms.filter(m => m.result === 'win').length;
+  const l = ms.filter(m => m.result === 'loss').length;
+  return w === Number(r.wins) && l === Number(r.losses);
+}
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg; el.classList.add('show');
@@ -748,8 +766,12 @@ function renderActiveRun() {
       ${classBadge(m.oppClass)}
       <span class="mini-tag">${m.turnOrder==='first'?'先攻':'後攻'}</span>
       ${(m.reasonTags||[]).map(t=>`<span class="mini-tag">${esc(t)}</span>`).join('')}
-      <span class="text-sub" style="flex:1;">${esc(m.memo||'')}</span>
-      <button class="btn btn-xs btn-danger" onclick="deleteActiveMatch(${idx})">削除</button>
+      <span class="text-sub" style="flex:1;min-width:80px;">${esc(m.memo||'')}</span>
+      <span class="text-sub mono" style="font-size:10.5px;">${fmtDateTime(m.recordedAt)}</span>
+      <span class="match-actions">
+        <button type="button" class="btn btn-xs" onclick="openEditMatchModal(null, ${idx}, true)">編集</button>
+        <button type="button" class="btn btn-xs btn-danger" onclick="deleteActiveMatch(${idx})">削除</button>
+      </span>
     </div>`;
   }).join('');
 }
@@ -769,8 +791,7 @@ function recordMatch(result) {
     memo: document.getElementById('ar-match-memo').value.trim(),
     recordedAt: nowIso(),
   });
-  r.wins = r.matches.filter(m => m.result === 'win').length;
-  r.losses = r.matches.filter(m => m.result === 'loss').length;
+  recalcRunScore(r);
   r.updatedAt = nowIso();
   document.getElementById('ar-match-memo').value = '';
   ui.matchReasons.clear();
@@ -781,17 +802,201 @@ function recordMatch(result) {
 function undoLastMatch() {
   const r = state.activeRun; if (!r || !r.matches.length) return;
   r.matches.pop();
-  r.wins = r.matches.filter(m => m.result === 'win').length;
-  r.losses = r.matches.filter(m => m.result === 'loss').length;
+  recalcRunScore(r);
+  r.updatedAt = nowIso();
   saveState(); renderActiveRun(); updateBadges();
 }
 function deleteActiveMatch(idx) {
   const r = state.activeRun; if (!r) return;
   r.matches.splice(idx, 1);
   r.matches.forEach((m, i) => m.matchNo = i + 1);
-  r.wins = r.matches.filter(m => m.result === 'win').length;
-  r.losses = r.matches.filter(m => m.result === 'loss').length;
+  recalcRunScore(r);
+  r.updatedAt = nowIso();
   saveState(); renderActiveRun(); updateBadges();
+}
+
+function openEditMatchModal(runId, matchIdx, isActive) {
+  const r = isActive ? state.activeRun : state.runs.find(x => x.id === runId);
+  if (!r) return;
+  const isNew = matchIdx < 0;
+  const m = isNew ? null : (r.matches || [])[matchIdx];
+  if (!isNew && !m) return;
+
+  const currentReasons = normalizeReasonTags(m ? m.reasonTags : []);
+  const availableTags = [...new Set([...REASON_TAGS, ...currentReasons])];
+  const synced = isRunScoreSynced(r);
+
+  window._editMatchTarget = {
+    runId: isActive ? null : r.id,
+    matchIdx: isNew ? -1 : matchIdx,
+    isActive: Boolean(isActive),
+    result: m ? m.result : 'win',
+    oppClass: m ? m.oppClass : (ui.matchOpp || 'nightmare'),
+    turnOrder: m ? m.turnOrder : (ui.matchTurn || 'first'),
+    reasons: new Set(currentReasons),
+    availableTags,
+    recordedAt: m ? (m.recordedAt || nowIso()) : nowIso(),
+  };
+  const t = window._editMatchTarget;
+
+  const title = isNew
+    ? '試合ログを追加'
+    : `第 ${matchIdx + 1} 戦を編集`;
+
+  openModal(`
+    <h3 class="modal-title">${title}</h3>
+    <div class="field">
+      <div class="field-label">勝敗</div>
+      <div class="grid grid-2">
+        <button type="button" id="em-res-win" class="res-toggle-btn win ${t.result==='win'?'selected':''}" onclick="setEditMatchResult('win')">勝ち（WIN）</button>
+        <button type="button" id="em-res-loss" class="res-toggle-btn loss ${t.result==='loss'?'selected':''}" onclick="setEditMatchResult('loss')">負け（LOSE）</button>
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label">相手クラス</div>
+      <div class="grid grid-7">
+        ${CLASSES.map(oc => `
+          <button type="button" class="cls-btn ${t.oppClass===oc.id?'selected':''}" data-em-opp="${oc.id}" onclick="setEditMatchOpp('${oc.id}')">
+            <span class="cls-dot" style="background:${oc.color};"></span><span>${oc.name}</span>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+    <div class="grid grid-2 grid-2-sm-1">
+      <div class="field">
+        <div class="field-label">先攻 / 後攻</div>
+        <div class="grid grid-2">
+          <button type="button" id="em-turn-first" class="turn-btn first ${t.turnOrder==='first'?'selected':''}" onclick="setEditMatchTurn('first')">先攻</button>
+          <button type="button" id="em-turn-second" class="turn-btn second ${t.turnOrder==='second'?'selected':''}" onclick="setEditMatchTurn('second')">後攻</button>
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="em-datetime">記録日時</label>
+        <input id="em-datetime" type="datetime-local" class="input input-mono input-sm" value="${toDateTimeLocalInput(t.recordedAt)}" />
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label">勝因・敗因タグ（複数選択）</div>
+      <div class="chip-group">
+        ${availableTags.map((tag, i) => `
+          <button type="button" class="chip chip-reason ${t.reasons.has(tag)?'selected':''}" data-em-reason-idx="${i}" onclick="toggleEditMatchReason(${i})">${esc(tag)}</button>
+        `).join('')}
+      </div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="em-memo">1行メモ（任意）</label>
+      <input id="em-memo" type="text" class="input" value="${esc(m?.memo || '')}" placeholder="例：〇〇引かれず押し負け" />
+    </div>
+    ${!isActive ? `
+      <label class="check-row mb-8">
+        <input id="em-recalc" type="checkbox" ${synced ? 'checked' : ''} />
+        <span>この挑戦の勝敗数（現在 ${r.wins}勝${r.losses}敗）を試合ログから自動再計算する</span>
+      </label>
+    ` : ''}
+    <div class="flex justify-between gap-8 mt-12">
+      <button type="button" class="btn" onclick="window._editMatchTarget=null; closeModal();">キャンセル</button>
+      <button type="button" class="btn btn-gold" onclick="saveEditMatchModal()">${isNew ? '追加する' : '変更を保存'}</button>
+    </div>
+  `);
+}
+
+function setEditMatchResult(res) {
+  if (!window._editMatchTarget) return;
+  window._editMatchTarget.result = res;
+  document.getElementById('em-res-win')?.classList.toggle('selected', res === 'win');
+  document.getElementById('em-res-loss')?.classList.toggle('selected', res === 'loss');
+}
+function setEditMatchOpp(clsId) {
+  if (!window._editMatchTarget) return;
+  window._editMatchTarget.oppClass = clsId;
+  document.querySelectorAll('[data-em-opp]').forEach(btn => {
+    btn.classList.toggle('selected', btn.dataset.emOpp === clsId);
+  });
+}
+function setEditMatchTurn(turn) {
+  if (!window._editMatchTarget) return;
+  window._editMatchTarget.turnOrder = turn;
+  document.getElementById('em-turn-first')?.classList.toggle('selected', turn === 'first');
+  document.getElementById('em-turn-second')?.classList.toggle('selected', turn === 'second');
+}
+function toggleEditMatchReason(idx) {
+  const t = window._editMatchTarget;
+  if (!t) return;
+  const tag = t.availableTags[idx];
+  if (!tag) return;
+  if (t.reasons.has(tag)) t.reasons.delete(tag);
+  else t.reasons.add(tag);
+  const btn = document.querySelector(`[data-em-reason-idx="${idx}"]`);
+  if (btn) btn.classList.toggle('selected', t.reasons.has(tag));
+}
+
+function saveEditMatchModal() {
+  const t = window._editMatchTarget;
+  if (!t) return;
+  const r = t.isActive ? state.activeRun : state.runs.find(x => x.id === t.runId);
+  if (!r) return;
+  if (!Array.isArray(r.matches)) r.matches = [];
+
+  const dtVal = document.getElementById('em-datetime')?.value || '';
+  let recordedAt = t.recordedAt || nowIso();
+  if (dtVal) {
+    const dt = new Date(dtVal);
+    if (!isNaN(dt.getTime())) recordedAt = dt.toISOString();
+  }
+  const memo = (document.getElementById('em-memo')?.value || '').trim();
+  const baseMatch = (t.matchIdx >= 0 && r.matches[t.matchIdx]) ? r.matches[t.matchIdx] : null;
+
+  const updated = {
+    matchId: baseMatch?.matchId || uid(),
+    runId: r.id,
+    matchNo: baseMatch?.matchNo || (r.matches.length + 1),
+    season: r.season,
+    myClass: r.classId,
+    oppClass: t.oppClass,
+    turnOrder: t.turnOrder,
+    result: t.result,
+    reasonTags: Array.from(t.reasons),
+    memo,
+    recordedAt,
+  };
+
+  if (t.matchIdx >= 0 && baseMatch) r.matches[t.matchIdx] = updated;
+  else r.matches.push(updated);
+  r.matches.forEach((m, i) => { m.matchNo = i + 1; });
+
+  const shouldRecalc = t.isActive || Boolean(document.getElementById('em-recalc')?.checked);
+  if (shouldRecalc) recalcRunScore(r);
+
+  r.updatedAt = nowIso();
+  window._editMatchTarget = null;
+  saveState();
+  closeModal();
+  updateBadges();
+
+  if (t.isActive) {
+    renderActiveRun();
+    const note = (r.wins >= 7 || r.losses >= 2) ? '（終了条件に到達）' : '';
+    showToast(`第${updated.matchNo}戦を更新しました（${r.wins}-${r.losses}）${note}`);
+  } else {
+    renderHistory();
+    showToast(t.matchIdx >= 0 ? `第${updated.matchNo}戦を更新しました` : `第${updated.matchNo}戦を追加しました`);
+  }
+}
+
+function deleteHistoryMatch(runId, matchIdx) {
+  const r = state.runs.find(x => x.id === runId);
+  if (!r || !Array.isArray(r.matches) || !r.matches[matchIdx]) return;
+  if (!confirm(`第${matchIdx + 1}戦の試合ログを削除しますか？`)) return;
+
+  const wasSynced = isRunScoreSynced(r);
+  r.matches.splice(matchIdx, 1);
+  r.matches.forEach((m, i) => { m.matchNo = i + 1; });
+  if (wasSynced) recalcRunScore(r);
+  r.updatedAt = nowIso();
+  saveState();
+  updateBadges();
+  renderHistory();
+  showToast('試合ログを削除しました');
 }
 
 function openFinishModal(isAuto) {
@@ -886,6 +1091,9 @@ function saveEditRunModal() {
   if (!parsed.check.valid) { showToast(parsed.check.msg); return; }
   r.season = document.getElementById('er-season').value;
   r.classId = document.getElementById('er-class').value;
+  if (Array.isArray(r.matches)) {
+    r.matches.forEach(m => { m.season = r.season; m.myClass = r.classId; });
+  }
   if (!t.isActive) {
     r.wins = Math.max(0, Math.min(7, Number(document.getElementById('er-wins').value)||0));
     r.losses = Math.max(0, Math.min(2, Number(document.getElementById('er-losses').value)||0));
@@ -1179,11 +1387,40 @@ function renderHistory() {
           return `<span class="suffix-item" style="margin:0;"><span class="${pillCls}">${esc(c)}${state.cardDict[c]?.name?' '+esc(state.cardDict[c].name):''} ×${n}</span>${cardDetailLinkHtml(c)}</span>`;
         }).join('')}</div>
       </div>` : '';
+
+      const matchListHtml = (r.matches||[]).length
+        ? r.matches.map((m,i)=>`<div class="match-row">
+            <span class="mono text-sub">#${i+1}</span>
+            <span class="res-tag ${m.result==='win'?'res-win':'res-loss'}">${m.result==='win'?'WIN':'LOSE'}</span>
+            ${classBadge(m.oppClass)}
+            <span class="mini-tag">${m.turnOrder==='first'?'先攻':'後攻'}</span>
+            ${(m.reasonTags||[]).map(t=>`<span class="mini-tag">${esc(t)}</span>`).join('')}
+            <span class="text-sub" style="flex:1;min-width:80px;">${esc(m.memo||'')}</span>
+            <span class="text-sub mono" style="font-size:10.5px;">${fmtDateTime(m.recordedAt)}</span>
+            <span class="match-actions">
+              <button type="button" class="btn btn-xs" data-act="edit-match" data-idx="${i}">編集</button>
+              <button type="button" class="btn btn-xs btn-danger" data-act="del-match" data-idx="${i}">削除</button>
+            </span>
+          </div>`).join('')
+        : '<div class="text-sub" style="font-size:12px;">個別試合ログなし</div>';
+
       body.innerHTML = `
         ${r.memo?`<div style="font-size:12px;margin-bottom:8px;"><strong>メモ:</strong> ${esc(r.memo)}</div>`:''}
         ${r.skippedOffers?`<div style="font-size:12px;margin-bottom:8px;"><strong>見送り提示:</strong> ${esc(r.skippedOffers)}</div>`:''}
         ${codeHtml}
-        ${(r.matches||[]).length ? r.matches.map((m,i)=>`<div class="match-row"><span class="mono text-sub">#${i+1}</span><span class="res-tag ${m.result==='win'?'res-win':'res-loss'}">${m.result==='win'?'WIN':'LOSE'}</span>${classBadge(m.oppClass)}<span class="mini-tag">${m.turnOrder==='first'?'先攻':'後攻'}</span>${(m.reasonTags||[]).map(t=>`<span class="mini-tag">${esc(t)}</span>`).join('')}<span class="text-sub">${esc(m.memo||'')}</span></div>`).join('') : '<div class="text-sub" style="font-size:12px;">個別試合ログなし</div>'}`;
+        <div class="flex items-center justify-between gap-6 mb-6" style="margin-top:8px;">
+          <span class="field-label mb-0">試合ログ（${(r.matches||[]).length}件）</span>
+          <button type="button" class="btn btn-xs btn-portal" data-act="add-match">+ 試合を追加</button>
+        </div>
+        ${matchListHtml}`;
+
+      body.querySelector('[data-act="add-match"]')?.addEventListener('click', () => openEditMatchModal(r.id, -1, false));
+      body.querySelectorAll('[data-act="edit-match"]').forEach(btn => {
+        btn.addEventListener('click', () => openEditMatchModal(r.id, Number(btn.dataset.idx), false));
+      });
+      body.querySelectorAll('[data-act="del-match"]').forEach(btn => {
+        btn.addEventListener('click', () => deleteHistoryMatch(r.id, Number(btn.dataset.idx)));
+      });
       card.appendChild(body);
     }
     el.appendChild(card);

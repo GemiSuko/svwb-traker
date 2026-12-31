@@ -1,25 +1,40 @@
 /**
  * Shadowverse: Worlds Beyond デッキポータルURL解析モジュール
  * - 独自64進数(0-9A-Za-z-_) 4文字 <-> 8桁 card_id 変換
- *   検算: gdaE -> 11172110 (氷塊の人形師) / gds- -> 11173310 (イノセントショッピング)
+ *   検算:
+ *     gdaE -> 11172110 (氷塊の人形師 / ネメシス)
+ *     gds- -> 11173310 (イノセントショッピング / ネメシス)
+ *     fPCm -> 10851120 (キュートな悪魔・リリム / ナイトメア)
  */
 const SvwbDeckParser = (() => {
   const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
-  const CARD_DETAIL_BASE = 'https://shadowverse-wb.com/ja/cardslist/card/?card_id=';
+  const CARD_DETAIL_BASE = 'https://shadowverse-wb.com/ja/deck/cardslist/card/?card_id=';
 
   const FORMAT_MAP = {
     '1': 'ローテーション',
     '6': '2Pick',
   };
 
-  // クラス 1〜6 は他クラスのURL確認後に追記
+  // 5(ナイトメア)・7(ネメシス)は確認済み。1〜4・6は E,R,W,D,Ni,B,Nm 順による仮割り当て
   const CLASS_CODE_TO_APP_ID = {
-    '7': 'nemesis',
+    '1': 'elf',       // 仮
+    '2': 'royal',     // 仮
+    '3': 'witch',     // 仮
+    '4': 'dragon',    // 仮
+    '5': 'nightmare', // 確認済み（10851120 キュートな悪魔・リリム）
+    '6': 'bishop',    // 仮
+    '7': 'nemesis',   // 確認済み
   };
 
   const CLASS_CODE_TO_LABEL = {
-    '0': 'ニュートラル',
-    '7': 'ネメシス',
+    '0': 'ニュートラル', // 確認済み
+    '1': 'エルフ',       // 仮
+    '2': 'ロイヤル',     // 仮
+    '3': 'ウィッチ',     // 仮
+    '4': 'ドラゴン',     // 仮
+    '5': 'ナイトメア',   // 確認済み（10851120 キュートな悪魔・リリム）
+    '6': 'ビショップ',   // 仮
+    '7': 'ネメシス',     // 確認済み
   };
 
   const RARITY_MAP = {
