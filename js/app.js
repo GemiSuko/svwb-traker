@@ -1125,19 +1125,21 @@ function saveEditRunModal() {
 // =========================================================================
 function populateFilters() {
   const sOpt = `<option value="all">全シーズン</option>` + state.seasons.map(s=>`<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+  const pOpt =
+    `<option value="all">全期間</option>` +
+    `<option value="today">今日（4:00〜翌3:59）</option>` +
+    (state.seasons.length
+      ? `<optgroup label="シーズン別">` +
+        state.seasons.map(s=>`<option value="season:${esc(s.name)}">${esc(s.name)}</option>`).join('') +
+        `</optgroup>`
+      : '');
   const cOpt = `<option value="all">全クラス</option>` + CLASSES.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
   const oOpt = `<option value="all">全提示評価</option>` + OFFER_QUALITIES.map(q=>`<option value="${q}">${q}</option>`).join('');
-  [['df-season',sOpt],['hf-season',sOpt],['df-class',cOpt],['hf-class',cOpt],['hf-oq',oOpt]].forEach(([id,h]) => {
+  [['df-period',pOpt],['hf-season',sOpt],['df-class',cOpt],['hf-class',cOpt],['hf-oq',oOpt]].forEach(([id,h]) => {
     const el = document.getElementById(id); if (!el) return;
     const prev = el.value; el.innerHTML = h;
     if (prev && [...el.options].some(o=>o.value===prev)) el.value = prev;
   });
-}
-function resetDashFilters() {
-  document.getElementById('df-season').value = 'all';
-  document.getElementById('df-class').value = 'all';
-  document.getElementById('df-rating').value = 'all';
-  renderDashboard();
 }
 
 // =========================================================================
@@ -1274,7 +1276,6 @@ function buildEarningsKpiHtml(earnings) {
 function resetDashFilters() {
   const fp = document.getElementById('df-period');
   if (fp) fp.value = 'all';
-  document.getElementById('df-season').value = 'all';
   document.getElementById('df-class').value = 'all';
   document.getElementById('df-rating').value = 'all';
   renderDashboard();
@@ -1285,17 +1286,17 @@ function resetDashFilters() {
 // =========================================================================
 function renderDashboard() {
   const fp = document.getElementById('df-period')?.value || 'all';
-  const fs = document.getElementById('df-season').value;
   const fc = document.getElementById('df-class').value;
   const fr = document.getElementById('df-rating').value;
   const todayRange = fp === 'today' ? getInGameDayRangeJst() : null;
+  const selectedSeason = fp.startsWith('season:') ? fp.slice('season:'.length) : null;
 
   const runs = state.runs.filter(r => {
     if (todayRange) {
       const ms = parseRunDateMs(r.date);
       if (!Number.isFinite(ms) || ms < todayRange.startMs || ms > todayRange.endMs) return false;
     }
-    if (fs !== 'all' && r.season !== fs) return false;
+    if (selectedSeason !== null && r.season !== selectedSeason) return false;
     if (fc !== 'all' && r.classId !== fc) return false;
     if (fr === 'none' && r.deckRating) return false;
     if (fr !== 'all' && fr !== 'none' && String(r.deckRating) !== fr) return false;
@@ -1309,7 +1310,12 @@ function renderDashboard() {
         <span class="pill pill-season">対象期間（JST）: ${formatJstDateTime(todayRange.startMs)} 〜 ${formatJstDateTime(todayRange.endMs)}</span>
         <span class="text-sub mono" style="font-size:11.5px;">該当 ${runs.length}件</span>
       </div>`
-    : '';
+    : (selectedSeason !== null
+      ? `<div class="dash-period-note">
+          <span class="pill pill-season">対象シーズン: ${esc(selectedSeason)}</span>
+          <span class="text-sub mono" style="font-size:11.5px;">該当 ${runs.length}件</span>
+        </div>`
+      : '');
 
   if (!state.runs.length || !runs.length) {
     const emptyMsg = !state.runs.length
