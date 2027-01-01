@@ -505,3 +505,41 @@ details.accordion > summary:hover { background: var(--bg-850); }
   height: 15px;
   accent-color: var(--gold-400);
 }
+
+/* ============================================================
+   分析ダッシュボード: 期間表示・期間内の稼ぎ KPIカード
+============================================================ */
+.dash-period-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+.kpi-earnings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 13px;
+  border-color: var(--gold-border);
+  background: linear-gradient(135deg, rgba(245, 197, 66, 0.06), rgba(13, 19, 34, 0.96) 55%);
+}
+.kpi-earnings-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-family: var(--mono);
+}
+.kpi-earnings-pack {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+}
+@media (max-width: 560px) {
+  .kpi-earnings-meta {
+    align-items: flex-start;
+  }
+}

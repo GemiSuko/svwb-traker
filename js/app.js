@@ -1141,22 +1141,194 @@ function resetDashFilters() {
 }
 
 // =========================================================================
+// 分析ダッシュボード補助（JST 4:00区切り / 2Pick 稼ぎ計算）
+// =========================================================================
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+
+const PICK_ENTRY_FEE = 1000;
+const PACK_VALUE_RUPIES = 500;
+const PICK_REWARDS = {
+  0: { packs: 1, rupies: 100 },
+  1: { packs: 1, rupies: 300 },
+  2: { packs: 1, rupies: 500 },
+  3: { packs: 1, rupies: 700 },
+  4: { packs: 1, rupies: 850 },
+  5: { packs: 1, rupies: 1000 },
+  6: { packs: 1, rupies: 1250 },
+  7: { packs: 2, rupies: 1500 },
+};
+
+// 実行環境のタイムゾーンに依存せず Asia/Tokyo (UTC+9) 基準で 04:00〜翌03:59:59.999 を算出
+function getInGameDayRangeJst(nowMs = Date.now()) {
+  const jstNowMs = nowMs + JST_OFFSET_MS;
+  const gameDayIndex = Math.floor((jstNowMs - FOUR_HOURS_MS) / DAY_MS);
+  const startMs = gameDayIndex * DAY_MS + FOUR_HOURS_MS - JST_OFFSET_MS;
+  const endMs = startMs + DAY_MS - 1;
+  return { startMs, endMs };
+}
+
+function formatJstDateTime(ms) {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + JST_OFFSET_MS);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+function parseRunDateMs(rawDate) {
+  if (!rawDate) return NaN;
+  const ms = new Date(rawDate).getTime();
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function isCompletedRun(r) {
+  return Boolean(r) && String(r.status || '').trim().toLowerCase() === 'completed';
+}
+
+function calcRunEarnings(r) {
+  if (!isCompletedRun(r)) return null;
+  if (r.wins === '' || r.wins === null || r.wins === undefined) return null;
+  const wins = Number(r.wins);
+  if (!Number.isInteger(wins) || !Object.prototype.hasOwnProperty.call(PICK_REWARDS, wins)) return null;
+  const reward = PICK_REWARDS[wins];
+  const rupies = (reward.packs * PACK_VALUE_RUPIES + reward.rupies) - PICK_ENTRY_FEE;
+  const packs = rupies / PACK_VALUE_RUPIES;
+  return { rupies, packs };
+}
+
+function calcPeriodEarnings(runs) {
+  let completedCount = 0;
+  let excludedIncompleteCount = 0;
+  let invalidScoreCount = 0;
+  let totalRupies = 0;
+
+  runs.forEach(r => {
+    if (!isCompletedRun(r)) {
+      excludedIncompleteCount++;
+      return;
+    }
+    const e = calcRunEarnings(r);
+    if (!e) {
+      invalidScoreCount++;
+      return;
+    }
+    completedCount++;
+    totalRupies += e.rupies;
+  });
+
+  const totalPacks = totalRupies / PACK_VALUE_RUPIES;
+  const avgRupies = completedCount > 0 ? totalRupies / completedCount : null;
+  return {
+    completedCount,
+    excludedIncompleteCount,
+    invalidScoreCount,
+    totalRupies,
+    totalPacks,
+    avgRupies,
+  };
+}
+
+function formatSignedInt(n) {
+  const rounded = Math.round(Number(n) || 0);
+  if (rounded > 0) return `+${rounded.toLocaleString('ja-JP')}`;
+  if (rounded < 0) return rounded.toLocaleString('ja-JP');
+  return '0';
+}
+
+function formatSignedPacks(packs) {
+  const val = Number(packs) || 0;
+  const fixed = val.toFixed(1);
+  const num = Number(fixed);
+  if (num > 0) return `+${fixed}パック`;
+  if (num < 0) return `${fixed}パック`;
+  return '0.0パック';
+}
+
+function buildEarningsKpiHtml(earnings) {
+  const hasData = earnings.completedCount > 0;
+  const valClass = !hasData
+    ? 'kpi-val'
+    : (earnings.totalRupies > 0 ? 'kpi-val text-win' : (earnings.totalRupies < 0 ? 'kpi-val text-loss' : 'kpi-val'));
+  const mainText = hasData ? formatSignedInt(earnings.totalRupies) : '0';
+  const packText = hasData ? formatSignedPacks(earnings.totalPacks) : '0.0パック';
+  const avgText = hasData ? `平均 ${formatSignedInt(earnings.avgRupies)}/周` : '平均 -/周';
+  const notes = [`完了 ${earnings.completedCount}件`];
+  if (earnings.excludedIncompleteCount > 0) notes.push(`未完了 ${earnings.excludedIncompleteCount}件除外`);
+  if (earnings.invalidScoreCount > 0) notes.push(`集計外 ${earnings.invalidScoreCount}件除外`);
+
+  return `
+    <div class="kpi kpi-earnings">
+      <div>
+        <div class="kpi-label">期間内の稼ぎ（直買い比・ルピ換算 / 1パック=500・入場料=1,000）</div>
+        <div class="${valClass}">${mainText}</div>
+      </div>
+      <div class="kpi-earnings-meta">
+        <div class="kpi-earnings-pack">${packText}</div>
+        <div class="kpi-sub">${avgText}</div>
+        <div class="kpi-sub">${notes.join(' / ')}</div>
+      </div>
+    </div>`;
+}
+
+function resetDashFilters() {
+  const fp = document.getElementById('df-period');
+  if (fp) fp.value = 'all';
+  document.getElementById('df-season').value = 'all';
+  document.getElementById('df-class').value = 'all';
+  document.getElementById('df-rating').value = 'all';
+  renderDashboard();
+}
+
+// =========================================================================
 // TAB 2: 分析ダッシュボード（インラインSVG）
 // =========================================================================
 function renderDashboard() {
+  const fp = document.getElementById('df-period')?.value || 'all';
   const fs = document.getElementById('df-season').value;
   const fc = document.getElementById('df-class').value;
   const fr = document.getElementById('df-rating').value;
+  const todayRange = fp === 'today' ? getInGameDayRangeJst() : null;
+
   const runs = state.runs.filter(r => {
+    if (todayRange) {
+      const ms = parseRunDateMs(r.date);
+      if (!Number.isFinite(ms) || ms < todayRange.startMs || ms > todayRange.endMs) return false;
+    }
     if (fs !== 'all' && r.season !== fs) return false;
     if (fc !== 'all' && r.classId !== fc) return false;
     if (fr === 'none' && r.deckRating) return false;
     if (fr !== 'all' && fr !== 'none' && String(r.deckRating) !== fr) return false;
     return true;
   });
+
   const el = document.getElementById('dash-content');
-  if (!state.runs.length) { el.innerHTML = `<div class="empty-box">まだ戦績がありません。「挑戦・記録」タブから記録するか「サンプルデータを読み込む」をお試しください。</div>`; return; }
-  if (!runs.length) { el.innerHTML = `<div class="empty-box">条件に一致する戦績がありません。</div>`; return; }
+  const earnings = calcPeriodEarnings(runs);
+  const periodInfoHtml = todayRange
+    ? `<div class="dash-period-note">
+        <span class="pill pill-season">対象期間（JST）: ${formatJstDateTime(todayRange.startMs)} 〜 ${formatJstDateTime(todayRange.endMs)}</span>
+        <span class="text-sub mono" style="font-size:11.5px;">該当 ${runs.length}件</span>
+      </div>`
+    : '';
+
+  if (!state.runs.length || !runs.length) {
+    const emptyMsg = !state.runs.length
+      ? 'まだ戦績がありません（0件）。「挑戦・記録」タブから記録するか「サンプルデータを読み込む」をお試しください。'
+      : '条件に一致する戦績がありません（0件）。';
+    el.innerHTML = `
+      ${periodInfoHtml}
+      <div class="grid grid-3" style="margin-bottom:13px;">
+        <div class="kpi"><div class="kpi-label">総挑戦数</div><div class="kpi-val">0件</div></div>
+        <div class="kpi"><div class="kpi-label">平均勝数 / 最高勝数</div><div class="kpi-val gold">- <span style="font-size:13px;color:var(--text-sub);">/ -</span></div></div>
+        <div class="kpi"><div class="kpi-label">7勝回数（達成率）</div><div class="kpi-val gold">0 <span style="font-size:13px;">(0.0%)</span></div></div>
+        <div class="kpi"><div class="kpi-label">通算試合勝率</div><div class="kpi-val">-</div><div class="kpi-sub">0勝 - 0敗</div></div>
+        <div class="kpi"><div class="kpi-label">先攻勝率</div><div class="kpi-val" style="color:var(--first);">-</div><div class="kpi-sub">0勝 - 0敗</div></div>
+        <div class="kpi"><div class="kpi-label">後攻勝率</div><div class="kpi-val" style="color:var(--second);">-</div><div class="kpi-sub">0勝 - 0敗</div></div>
+      </div>
+      ${buildEarningsKpiHtml(earnings)}
+      <div class="empty-box">${emptyMsg}</div>`;
+    return;
+  }
 
   let totW=0, totL=0, maxW=0, seven=0, fW=0, fL=0, sW=0, sL=0;
   const winDist = [0,0,0,0,0,0,0,0];
@@ -1168,15 +1340,17 @@ function renderDashboard() {
   const mx = {}; CLASSES.forEach(a=>{ mx[a.id]={}; CLASSES.forEach(b=>mx[a.id][b.id]={w:0,l:0}); });
 
   runs.forEach(r => {
-    totW+=r.wins; totL+=r.losses; if(r.wins>maxW) maxW=r.wins; if(r.wins===7) seven++;
-    if (r.wins>=0 && r.wins<=7) winDist[r.wins]++;
-    const cs = byCls[r.classId]; if (cs){ cs.runs++; cs.w+=r.wins; cs.l+=r.losses; if(r.wins===7) cs.seven++; }
+    const rw = Number(r.wins) || 0;
+    const rl = Number(r.losses) || 0;
+    totW += rw; totL += rl; if (rw > maxW) maxW = rw; if (rw === 7) seven++;
+    if (rw >= 0 && rw <= 7) winDist[rw]++;
+    const cs = byCls[r.classId]; if (cs){ cs.runs++; cs.w += rw; cs.l += rl; if (rw === 7) cs.seven++; }
     if (!bySeason[r.season]) bySeason[r.season] = {runs:0,w:0,l:0,seven:0};
-    bySeason[r.season].runs++; bySeason[r.season].w+=r.wins; bySeason[r.season].l+=r.losses; if(r.wins===7) bySeason[r.season].seven++;
-    if (byOq[r.offerQuality]) { byOq[r.offerQuality].runs++; byOq[r.offerQuality].w+=r.wins; byOq[r.offerQuality].l+=r.losses; }
-    (r.keyCards||[]).forEach(k => { if(!byKey[k]) byKey[k]={runs:0,w:0,l:0,seven:0}; byKey[k].runs++; byKey[k].w+=r.wins; byKey[k].l+=r.losses; if(r.wins===7) byKey[k].seven++; });
+    bySeason[r.season].runs++; bySeason[r.season].w += rw; bySeason[r.season].l += rl; if (rw === 7) bySeason[r.season].seven++;
+    if (byOq[r.offerQuality]) { byOq[r.offerQuality].runs++; byOq[r.offerQuality].w += rw; byOq[r.offerQuality].l += rl; }
+    (r.keyCards||[]).forEach(k => { if(!byKey[k]) byKey[k]={runs:0,w:0,l:0,seven:0}; byKey[k].runs++; byKey[k].w += rw; byKey[k].l += rl; if (rw === 7) byKey[k].seven++; });
     const offerList = (r.initialOffers && r.initialOffers.length) ? r.initialOffers : (r.suffixCodes || []).map(c => cardLabel(c));
-    offerList.forEach(k => { if(!byOffer[k]) byOffer[k]={runs:0,w:0,l:0}; byOffer[k].runs++; byOffer[k].w+=r.wins; byOffer[k].l+=r.losses; });
+    offerList.forEach(k => { if(!byOffer[k]) byOffer[k]={runs:0,w:0,l:0}; byOffer[k].runs++; byOffer[k].w += rw; byOffer[k].l += rl; });
     (r.matches||[]).forEach(m => {
       if (m.turnOrder==='first'){ if(m.result==='win') fW++; else fL++; } else { if(m.result==='win') sW++; else sL++; }
       (m.reasonTags||[]).forEach(t => { if(m.result==='win') reasonW[t]=(reasonW[t]||0)+1; else reasonL[t]=(reasonL[t]||0)+1; });
@@ -1256,6 +1430,7 @@ function renderDashboard() {
   mxHtml += `</tbody></table>`;
 
   el.innerHTML = `
+    ${periodInfoHtml}
     <div class="grid grid-3" style="margin-bottom:13px;">
       <div class="kpi"><div class="kpi-label">総挑戦数</div><div class="kpi-val">${runs.length}</div></div>
       <div class="kpi"><div class="kpi-label">平均勝数 / 最高勝数</div><div class="kpi-val gold">${avgW.toFixed(2)} <span style="font-size:13px;color:var(--text-sub);">/ ${maxW}勝</span></div></div>
@@ -1264,6 +1439,8 @@ function renderDashboard() {
       <div class="kpi"><div class="kpi-label">先攻勝率</div><div class="kpi-val" style="color:var(--first);">${fR.toFixed(1)}%</div><div class="kpi-sub">${fW}勝 - ${fL}敗</div></div>
       <div class="kpi"><div class="kpi-label">後攻勝率</div><div class="kpi-val" style="color:var(--second);">${sR.toFixed(1)}%</div><div class="kpi-sub">${sW}勝 - ${sL}敗</div></div>
     </div>
+
+    ${buildEarningsKpiHtml(earnings)}
 
     <div class="grid grid-2 grid-2-sm-1">
       <div class="card"><h3 class="card-title"><span class="accent-bar"></span>勝利数分布（0〜7勝）</h3>${barSvg}</div>
